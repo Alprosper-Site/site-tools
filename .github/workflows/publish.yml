@@ -1,0 +1,55 @@
+# Publishes one push of a client website to the My Job System site host. Every site repo calls this with
+# `uses: Alprosper-Site/site-tools/.github/workflows/publish.yml@main`, so a change here
+# reaches every site at once. A push to main is the live site; any other branch is a draft at its own address.
+name: Publish site
+on:
+  workflow_call:
+permissions:
+  contents: read
+  statuses: write
+  id-token: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: publish-${{ github.repository }}-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/site-tools
+          path: .site-tools
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Mark the draft as building
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: gh api "repos/${{ github.repository }}/statuses/${{ github.sha }}" -f state=pending -f context=deploy/site -f description="Building" >/dev/null
+      - name: Build
+        run: |
+          if [ -f package.json ] && node -e "process.exit(require('./package.json').scripts?.build ? 0 : 1)"; then
+            if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
+            npm run build
+          else
+            echo "No build step: publishing the files as they are."
+          fi
+      - name: Publish
+        id: publish
+        env:
+          SITES_DEPLOY_URL: ${{ vars.SITES_DEPLOY_URL }}
+          SITE: ${{ github.event.repository.name }}
+          BRANCH: ${{ github.ref_name }}
+          DEPLOY: ${{ github.sha }}
+        run: node .site-tools/publish.mjs
+      - name: Mark the commit with its address
+        if: always()
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          if [ -n "${{ steps.publish.outputs.url }}" ]; then
+            gh api "repos/${{ github.repository }}/statuses/${{ github.sha }}" -f state=success -f context=deploy/site -f target_url="${{ steps.publish.outputs.url }}" -f description="Published" >/dev/null
+          else
+            gh api "repos/${{ github.repository }}/statuses/${{ github.sha }}" -f state=failure -f context=deploy/site -f description="The publish failed" >/dev/null
+          fi
