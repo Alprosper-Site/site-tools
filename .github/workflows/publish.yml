@@ -14,7 +14,9 @@ jobs:
     timeout-minutes: 15
     concurrency:
       group: publish-${{ github.repository }}-${{ github.ref }}
-      cancel-in-progress: true
+      # One publish at a time per branch, never cancelled: a run that starts late could otherwise cancel the newer
+      # push. publish.mjs only switches the site over if its commit is still the branch's latest.
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
@@ -43,12 +45,16 @@ jobs:
           SITE: ${{ github.event.repository.name }}
           BRANCH: ${{ github.ref_name }}
           DEPLOY: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
         run: node .site-tools/publish.mjs
       - name: Mark the commit with its address
         if: always()
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
-          if [ -n "${{ steps.publish.outputs.url }}" ]; then
+          if [ -n "${{ steps.publish.outputs.superseded }}" ]; then
+            gh api "repos/${{ github.repository }}/statuses/${{ github.sha }}" -f state=success -f context=deploy/site -f description="A newer push is published instead" >/dev/null
+          elif [ -n "${{ steps.publish.outputs.url }}" ]; then
             gh api "repos/${{ github.repository }}/statuses/${{ github.sha }}" -f state=success -f context=deploy/site -f target_url="${{ steps.publish.outputs.url }}" -f description="Published" >/dev/null
           else
             gh api "repos/${{ github.repository }}/statuses/${{ github.sha }}" -f state=failure -f context=deploy/site -f description="The publish failed" >/dev/null

@@ -51,6 +51,18 @@ const put = async (rel, tries = 3) => {
 const queue = [...files];
 await Promise.all(Array.from({ length: 8 }, async () => { while (queue.length) await put(queue.shift()); }));
 
+// Only the branch's latest commit goes live. Two quick pushes (a new site's first commit and its setup commit) can
+// finish in either order; the older one stops here instead of putting stale pages back.
+if (process.env.REPO && process.env.GH_TOKEN) {
+  const h = await fetch(`https://api.github.com/repos/${process.env.REPO}/commits/${encodeURIComponent(BRANCH)}`, { headers: { authorization: `Bearer ${process.env.GH_TOKEN}`, accept: 'application/vnd.github+json' } });
+  const head = h.ok ? (await h.json()).sha : null;
+  if (head && head !== DEPLOY) {
+    console.log(`A newer push (${head.slice(0, 7)}) is on ${BRANCH}; not switching the site to this one.`);
+    if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `superseded=1\n`);
+    process.exit(0);
+  }
+}
+
 const r = await fetch(`${URL_}/activate`, { method: 'POST', headers: { authorization: `Bearer ${await token()}`, 'content-type': 'application/json' }, body: JSON.stringify({ site: SITE, branch: BRANCH, deploy: DEPLOY }) });
 const out = await r.json().catch(() => ({}));
 if (!r.ok) { console.error(`Activating failed: ${r.status} ${out.error ?? ''}`); process.exit(1); }
